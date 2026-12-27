@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets & environment
+.env
+.env.*
+*.key
+*.pem
+
+# Local forensic vault & test data (NEVER commit photos or hashes!)
+vault/
+forensic_vault/
+originals/
+derivatives/
+research_derivatives/
+*.db
+*.sqlite
+*.sqlite3
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
