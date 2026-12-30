@@ -26,7 +26,10 @@ from vision import (
     assess_image_quality,
     check_blur,
     check_contrast,
+    check_eye_distance,
+    check_head_angle,
     check_lighting,
+    check_occlusion,
 )
 
 try:
@@ -264,6 +267,63 @@ class TestImageQuality(unittest.TestCase):
         with patch.dict("sys.modules", {"cv2": None}):
             with self.assertRaises(QualityDependencyError):
                 check_blur(np.zeros((64, 64), dtype=np.uint8))
+
+    def test_eye_distance_good_fair_poor_and_missing(self) -> None:
+        lm_good = {"status": "ok", "points": {"left_eye": (100, 100), "right_eye": (150, 100)}}
+        lm_fair = {"status": "ok", "points": {"left_eye": (100, 100), "right_eye": (125, 100)}}
+        lm_poor = {"status": "ok", "points": {"left_eye": (100, 100), "right_eye": (112, 100)}}
+        lm_missing = {"status": "no_face", "points": None}
+
+        self.assertEqual(check_eye_distance(lm_good).rating, "Good")
+        self.assertAlmostEqual(check_eye_distance(lm_good).value, 50.0, places=2)
+        self.assertEqual(check_eye_distance(lm_fair).rating, "Fair")
+        self.assertEqual(check_eye_distance(lm_poor).rating, "Poor")
+        self.assertEqual(check_eye_distance(lm_missing).rating, "Poor")
+        self.assertIsNone(check_eye_distance(lm_missing).value)
+
+    def test_head_angle_good_fair_poor_and_unreliable(self) -> None:
+        lm_good = {"head_angle": {"yaw": 5.0, "pitch": 3.0, "roll": 2.0}, "unreliable": False}
+        lm_fair = {"head_angle": {"yaw": 35.0, "pitch": 5.0, "roll": 0.0}, "unreliable": False}
+        lm_poor = {"head_angle": {"yaw": 68.0, "pitch": 5.0, "roll": 0.0}, "unreliable": True}
+        lm_flag_only = {"head_angle": (5.0, 5.0, 5.0), "unreliable": True}
+        lm_missing = {"head_angle": None}
+
+        self.assertEqual(check_head_angle(lm_good).rating, "Good")
+        self.assertEqual(check_head_angle(lm_fair).rating, "Fair")
+        self.assertEqual(check_head_angle(lm_poor).rating, "Poor")
+        self.assertEqual(check_head_angle(lm_flag_only).rating, "Fair")
+        self.assertEqual(check_head_angle(lm_missing).rating, "Poor")
+
+    def test_occlusion_not_checked_vs_present_vs_clear(self) -> None:
+        self.assertEqual(check_occlusion({"occluded": None}).rating, "Not Checked")
+        self.assertIsNone(check_occlusion({"occluded": None}).value)
+        self.assertEqual(check_occlusion({"occluded": True}).rating, "Poor")
+        self.assertEqual(check_occlusion({"occluded": ["eyes"]}).rating, "Poor")
+        self.assertEqual(check_occlusion({"occluded": False}).rating, "Good")
+        self.assertEqual(check_occlusion({"occluded": []}).rating, "Good")
+
+    def test_full_6dim_assessment_with_object_style_landmarks(self) -> None:
+        lm_obj = types.SimpleNamespace(
+            status="ok",
+            points=[(40, 60), (92, 60), (66, 95)],
+            head_angle=types.SimpleNamespace(yaw=8.0, pitch=2.0, roll=1.0),
+            unreliable=False,
+            occluded=None,  # Current landmarks.py state: not checked yet
+        )
+        sharp = _make_sharp_checkerboard(size=160, tile=8, low=40, high=210)
+        with _cv2_ctx():
+            report = assess_image_quality(sharp, landmark_result=lm_obj, eye_indices=(0, 1))
+
+        self.assertEqual(report.overall_rating, "Good")
+        self.assertEqual(report.eye_distance.rating, "Good")
+        self.assertEqual(report.head_angle.rating, "Good")
+        self.assertEqual(report.occlusion.rating, "Not Checked")
+        self.assertFalse(report.landmark_unreliable)
+        self.assertTrue(any("occluded=None" in w for w in report.warnings))
+        payload = report.as_dict()
+        self.assertEqual(payload["occlusion"]["rating"], "Not Checked")
+        self.assertIsNotNone(payload["eye_distance"])
+        self.assertIsNotNone(payload["head_angle"])
 
 
 if __name__ == "__main__":

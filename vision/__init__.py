@@ -9,7 +9,10 @@ from .quality import (
     assess_image_quality,
     check_blur,
     check_contrast,
+    check_eye_distance,
+    check_head_angle,
     check_lighting,
+    check_occlusion,
 )
 
 __all__ = [
@@ -21,5 +24,8 @@ __all__ = [
     "assess_image_quality",
     "check_blur",
     "check_contrast",
+    "check_eye_distance",
+    "check_head_angle",
     "check_lighting",
+    "check_occlusion",
 ]

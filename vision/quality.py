@@ -1,29 +1,38 @@
-"""Image quality triage — blur, lighting, and contrast checks (FR-07 / Chunk 3).
+"""Image & landmark quality triage — 6-dimension checks (FR-07 / Chunk 3).
 
-Current scope (independent of landmarks.py):
-- Blur: resize ROI to a standard width, apply mild Gaussian smoothing to suppress
-  high-frequency pixel noise, then compute OpenCV Laplacian variance.
-- Lighting: average grayscale brightness (0–255) AND near-black / near-white
-  clipped-area fractions (catches backlit or blown-out halves with normal mean).
-- Contrast: standard deviation of the grayscale image.
+Dimensions implemented:
+1. Blur: resize ROI to standard width, mild Gaussian smoothing (suppresses noise),
+   then OpenCV Laplacian variance.
+2. Lighting: average grayscale brightness (0–255) + near-black / near-white clipping.
+3. Contrast: standard deviation of the grayscale image.
+4. Eye distance (inter-ocular resolution): pixel distance between left & right eye
+   landmarks (< 18 px is Poor per Blueprint v6.0 Sec. 6.3).
+5. Head angle (yaw, pitch, roll in degrees): yaw > 60 deg is Poor per Sec. 6.3.
+6. Occlusion: reads `occluded` from `vision/landmarks.py`. When `occluded is None`
+   ("not checked"), reports `"Not Checked"` and adds a warning — never pretends clear.
+
+`landmarks.py` contract supported (both dict and object/dataclass):
+- `get_landmarks(image_bgr)` returns: `status`, `points` (x, y pixels),
+  `head_angle` (yaw, pitch, roll in degrees), `unreliable`, `occluded` (`None` = not checked).
+- `get_ratios(result)` returns ratios, or `None` values if unreliable.
 
 Important notes:
-- Default threshold values in `QualityThresholds` are TEMPORARY until calibrated on
+- Default thresholds in `QualityThresholds` are TEMPORARY until calibrated on
   consented test photographs.
 - Only 8-bit unsigned (`uint8`) images are accepted; non-uint8 arrays raise `QualityError`.
-- A minimum face-crop size (`min_crop_size`, default 32x32 px) is enforced.
-- A sharp background can hide a blurred face. Pass `face_bbox=(x1, y1, x2, y2)` to
-  restrict checks to the face crop once face detection / landmarks are wired in.
+- Minimum face-crop size (`min_crop_size`, default 32x32 px) is enforced.
+- Never imputes missing/occluded keypoints.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from typing import Literal, Optional, Tuple, Union
+from typing import Any, Literal, Optional, Tuple, Union
 
 import numpy as np
 
-QualityRating = Literal["Good", "Fair", "Poor"]
+QualityRating = Literal["Good", "Fair", "Poor", "Not Checked"]
 BBox = Tuple[int, int, int, int]  # (x1, y1, x2, y2)
 
 
@@ -46,12 +55,12 @@ class QualityThresholds:
     standard_width: int = 160
     min_crop_size: int = 32
 
-    # Blur — variance of Laplacian after resize + mild Gaussian denoise (higher = sharper)
+    # 1. Blur — variance of Laplacian after resize + mild Gaussian denoise (higher = sharper)
     blur_gaussian_kernel: int = 5
     blur_good_min: float = 100.0
     blur_fair_min: float = 40.0
 
-    # Lighting — mean grayscale intensity in [0, 255]
+    # 2. Lighting — mean grayscale intensity in [0, 255]
     brightness_good_min: float = 70.0
     brightness_good_max: float = 190.0
     brightness_fair_min: float = 40.0
@@ -63,9 +72,21 @@ class QualityThresholds:
     clipped_fair_ratio: float = 0.15  # >= 15% clipped -> Fair
     clipped_poor_ratio: float = 0.30  # >= 30% clipped -> Poor
 
-    # Contrast — std dev of grayscale intensity (higher = more contrast)
+    # 3. Contrast — std dev of grayscale intensity (higher = more contrast)
     contrast_good_min: float = 40.0
     contrast_fair_min: float = 20.0
+
+    # 4. Eye distance (inter-ocular resolution in pixels; spec floor = 18 px)
+    interocular_good_min: float = 40.0
+    interocular_fair_min: float = 18.0
+
+    # 5. Head angle limits in degrees (spec limit: yaw > 60 deg -> Poor)
+    yaw_good_max: float = 20.0
+    yaw_fair_max: float = 60.0
+    pitch_good_max: float = 15.0
+    pitch_fair_max: float = 30.0
+    roll_good_max: float = 15.0
+    roll_fair_max: float = 30.0
 
 
 @dataclass(frozen=True)
@@ -73,15 +94,24 @@ class MetricResult:
     """Single quality dimension measurement and rating."""
 
     name: str
-    value: float
+    value: Optional[float]
     rating: QualityRating
     diagnostic: str
     details: dict | None = None
 
+    def as_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "value": round(self.value, 4) if self.value is not None else None,
+            "rating": self.rating,
+            "diagnostic": self.diagnostic,
+            "details": self.details,
+        }
+
 
 @dataclass(frozen=True)
 class QualityReport:
-    """Combined blur, lighting, and contrast quality report."""
+    """Combined 3-dim (image-only) or 6-dim (image + landmarks) quality report."""
 
     blur: MetricResult
     lighting: MetricResult
@@ -89,37 +119,36 @@ class QualityReport:
     overall_rating: QualityRating
     roi_used: Optional[BBox]
     warnings: Tuple[str, ...]
+    eye_distance: Optional[MetricResult] = None
+    head_angle: Optional[MetricResult] = None
+    occlusion: Optional[MetricResult] = None
+    landmark_unreliable: Optional[bool] = None
     is_temporary_thresholds: bool = True
 
     def as_dict(self) -> dict:
         """Serialisable dictionary representation for FastAPI / reports."""
         return {
-            "blur": {
-                "name": self.blur.name,
-                "value": round(self.blur.value, 4),
-                "rating": self.blur.rating,
-                "diagnostic": self.blur.diagnostic,
-                "details": self.blur.details,
-            },
-            "lighting": {
-                "name": self.lighting.name,
-                "value": round(self.lighting.value, 4),
-                "rating": self.lighting.rating,
-                "diagnostic": self.lighting.diagnostic,
-                "details": self.lighting.details,
-            },
-            "contrast": {
-                "name": self.contrast.name,
-                "value": round(self.contrast.value, 4),
-                "rating": self.contrast.rating,
-                "diagnostic": self.contrast.diagnostic,
-                "details": self.contrast.details,
-            },
+            "blur": self.blur.as_dict(),
+            "lighting": self.lighting.as_dict(),
+            "contrast": self.contrast.as_dict(),
+            "eye_distance": self.eye_distance.as_dict() if self.eye_distance is not None else None,
+            "head_angle": self.head_angle.as_dict() if self.head_angle is not None else None,
+            "occlusion": self.occlusion.as_dict() if self.occlusion is not None else None,
+            "landmark_unreliable": self.landmark_unreliable,
             "overall_rating": self.overall_rating,
             "roi_used": list(self.roi_used) if self.roi_used is not None else None,
             "warnings": list(self.warnings),
             "is_temporary_thresholds": self.is_temporary_thresholds,
         }
+
+
+def _get_field(obj: Any, name: str, default: Any = None) -> Any:
+    """Read a field from either a dict-like result or an object/dataclass."""
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
 
 
 def _import_cv2():
@@ -207,9 +236,12 @@ def _crop_face_roi(
 
 
 def _worst_rating(*ratings: QualityRating) -> QualityRating:
-    if "Poor" in ratings:
+    scored = [r for r in ratings if r != "Not Checked"]
+    if not scored:
+        return "Not Checked"
+    if "Poor" in scored:
         return "Poor"
-    if "Fair" in ratings:
+    if "Fair" in scored:
         return "Fair"
     return "Good"
 
@@ -228,7 +260,7 @@ def check_blur(
     gray: np.ndarray,
     thresholds: QualityThresholds = QualityThresholds(),
 ) -> MetricResult:
-    """Measure image sharpness using standard-width resize, noise smoothing, and Laplacian variance."""
+    """Dimension 1: sharpness via standard-width resize, Gaussian denoise, and Laplacian variance."""
     gray_2d = _ensure_grayscale(gray)
     cv2 = _import_cv2()
 
@@ -267,13 +299,12 @@ def check_lighting(
     gray: np.ndarray,
     thresholds: QualityThresholds = QualityThresholds(),
 ) -> MetricResult:
-    """Measure illumination via mean brightness and clipped near-black / near-white areas."""
+    """Dimension 2: illumination via mean brightness and clipped near-black / near-white areas."""
     gray_2d = _ensure_grayscale(gray)
     mean_brightness = float(np.mean(gray_2d))
     near_black_ratio = float(np.mean(gray_2d <= thresholds.near_black_max))
     near_white_ratio = float(np.mean(gray_2d >= thresholds.near_white_min))
 
-    # Mean brightness rating
     if thresholds.brightness_good_min <= mean_brightness <= thresholds.brightness_good_max:
         mean_rating: QualityRating = "Good"
         mean_diag = "Balanced average illumination."
@@ -290,7 +321,6 @@ def check_lighting(
         mean_rating = "Fair"
         mean_diag = "Image is slightly bright."
 
-    # Clipped shadow / highlight region rating
     clip_notes: list[str] = []
     clip_rating: QualityRating = "Good"
     if near_black_ratio >= thresholds.clipped_poor_ratio:
@@ -308,10 +338,7 @@ def check_lighting(
         clip_notes.append(f"noticeable near-white area ({near_white_ratio * 100:.1f}%)")
 
     final_rating = _worst_rating(mean_rating, clip_rating)
-    if clip_notes:
-        diagnostic = f"{mean_diag} Clipped regions: {', '.join(clip_notes)}."
-    else:
-        diagnostic = mean_diag
+    diagnostic = f"{mean_diag} Clipped regions: {', '.join(clip_notes)}." if clip_notes else mean_diag
 
     return MetricResult(
         name="lighting",
@@ -329,7 +356,7 @@ def check_contrast(
     gray: np.ndarray,
     thresholds: QualityThresholds = QualityThresholds(),
 ) -> MetricResult:
-    """Measure image contrast using the standard deviation of grayscale intensities."""
+    """Dimension 3: contrast via standard deviation of grayscale intensities."""
     gray_2d = _ensure_grayscale(gray)
     std_dev = float(np.std(gray_2d))
 
@@ -346,19 +373,229 @@ def check_contrast(
     return MetricResult(name="contrast", value=std_dev, rating=rating, diagnostic=diagnostic)
 
 
+def _extract_eye_points(
+    points: Any,
+    eye_indices: Optional[Tuple[int, int]] = None,
+) -> Optional[Tuple[Tuple[float, float], Tuple[float, float]]]:
+    """Extract (left_eye, right_eye) pixel coordinates from a landmarks `points` structure."""
+    if points is None:
+        return None
+
+    if isinstance(points, dict):
+        left = points.get("left_eye")
+        right = points.get("right_eye")
+        if left is not None and right is not None and len(left) >= 2 and len(right) >= 2:
+            return (float(left[0]), float(left[1])), (float(right[0]), float(right[1]))
+        return None
+
+    if isinstance(points, (list, tuple)):
+        idx_l, idx_r = eye_indices if eye_indices is not None else (0, 1)
+        if max(idx_l, idx_r) >= len(points) or min(idx_l, idx_r) < 0:
+            return None
+        left = points[idx_l]
+        right = points[idx_r]
+        if len(left) >= 2 and len(right) >= 2:
+            return (float(left[0]), float(left[1])), (float(right[0]), float(right[1]))
+    return None
+
+
+def check_eye_distance(
+    landmark_result: Any,
+    *,
+    eye_indices: Optional[Tuple[int, int]] = None,
+    thresholds: QualityThresholds = QualityThresholds(),
+) -> MetricResult:
+    """Dimension 4: inter-ocular pixel distance from `landmarks.py` output.
+
+    Blueprint v6.0 Sec. 6.3: inter-pupillary distance < 18 px invalidates geometric
+    ratios and downgrades quality triage. Missing points are never imputed.
+    """
+    points = _get_field(landmark_result, "points")
+    eyes = _extract_eye_points(points, eye_indices=eye_indices)
+    if eyes is None:
+        return MetricResult(
+            name="eye_distance",
+            value=None,
+            rating="Poor",
+            diagnostic="Unreliable / Unavailable: eye landmark coordinates missing.",
+        )
+
+    (lx, ly), (rx, ry) = eyes
+    dist = float(math.hypot(rx - lx, ry - ly))
+
+    if dist >= thresholds.interocular_good_min:
+        rating: QualityRating = "Good"
+        diagnostic = f"Adequate inter-ocular resolution ({dist:.1f} px)."
+    elif dist >= thresholds.interocular_fair_min:
+        rating = "Fair"
+        diagnostic = f"Low inter-ocular resolution ({dist:.1f} px); closer photo recommended."
+    else:
+        rating = "Poor"
+        diagnostic = (
+            f"Inter-ocular distance ({dist:.1f} px) is below the 18 px minimum floor; "
+            "geometric ratios are unavailable."
+        )
+
+    return MetricResult(
+        name="eye_distance",
+        value=dist,
+        rating=rating,
+        diagnostic=diagnostic,
+        details={"left_eye": [round(lx, 2), round(ly, 2)], "right_eye": [round(rx, 2), round(ry, 2)]},
+    )
+
+
+def _extract_head_angle(head_angle: Any) -> Optional[Tuple[float, float, float]]:
+    if head_angle is None:
+        return None
+    if isinstance(head_angle, dict):
+        if not all(k in head_angle and head_angle[k] is not None for k in ("yaw", "pitch", "roll")):
+            return None
+        return float(head_angle["yaw"]), float(head_angle["pitch"]), float(head_angle["roll"])
+    if isinstance(head_angle, (list, tuple)) and len(head_angle) >= 3:
+        if any(v is None for v in head_angle[:3]):
+            return None
+        return float(head_angle[0]), float(head_angle[1]), float(head_angle[2])
+    yaw = getattr(head_angle, "yaw", None)
+    pitch = getattr(head_angle, "pitch", None)
+    roll = getattr(head_angle, "roll", None)
+    if None in (yaw, pitch, roll):
+        return None
+    return float(yaw), float(pitch), float(roll)
+
+
+def check_head_angle(
+    landmark_result: Any,
+    thresholds: QualityThresholds = QualityThresholds(),
+) -> MetricResult:
+    """Dimension 5: head pose (yaw, pitch, roll in degrees) from `landmarks.py` output.
+
+    Blueprint v6.0 Sec. 6.3: yaw > 60 deg triggers Quality Gate rejection (Poor).
+    """
+    raw_angle = _get_field(landmark_result, "head_angle")
+    angles = _extract_head_angle(raw_angle)
+    unreliable = bool(_get_field(landmark_result, "unreliable", False))
+
+    if angles is None:
+        return MetricResult(
+            name="head_angle",
+            value=None,
+            rating="Poor",
+            diagnostic="Unreliable / Unavailable: head angle (yaw/pitch/roll) missing.",
+        )
+
+    yaw, pitch, roll = angles
+    ay, ap, ar = abs(yaw), abs(pitch), abs(roll)
+
+    if ay > thresholds.yaw_fair_max or ap > thresholds.pitch_fair_max or ar > thresholds.roll_fair_max:
+        rating: QualityRating = "Poor"
+        diagnostic = (
+            f"Extreme head pose (yaw={yaw:.1f}°, pitch={pitch:.1f}°, roll={roll:.1f}°); "
+            "re-capture closer to frontal if possible."
+        )
+    elif ay > thresholds.yaw_good_max or ap > thresholds.pitch_good_max or ar > thresholds.roll_good_max:
+        rating = "Fair"
+        diagnostic = (
+            f"Oblique head pose (yaw={yaw:.1f}°, pitch={pitch:.1f}°, roll={roll:.1f}°)."
+        )
+    else:
+        rating = "Good"
+        diagnostic = f"Near-frontal pose (yaw={yaw:.1f}°, pitch={pitch:.1f}°, roll={roll:.1f}°)."
+
+    if unreliable and rating == "Good":
+        rating = "Fair"
+        diagnostic = f"{diagnostic} Marked unreliable by landmarks.py."
+
+    return MetricResult(
+        name="head_angle",
+        value=ay,
+        rating=rating,
+        diagnostic=diagnostic,
+        details={
+            "yaw": round(yaw, 2),
+            "pitch": round(pitch, 2),
+            "roll": round(roll, 2),
+            "landmarks_unreliable": unreliable,
+        },
+    )
+
+
+def check_occlusion(landmark_result: Any) -> MetricResult:
+    """Dimension 6: occlusion check from `landmarks.py` output.
+
+    When `occluded is None`, occlusion has NOT been checked — return `"Not Checked"`
+    rather than falsely reporting `"Good"`.
+    """
+    occluded = _get_field(landmark_result, "occluded", None)
+
+    if occluded is None:
+        return MetricResult(
+            name="occlusion",
+            value=None,
+            rating="Not Checked",
+            diagnostic="Not Checked: landmarks.py returned occluded=None.",
+        )
+
+    if isinstance(occluded, bool):
+        if occluded:
+            return MetricResult(
+                name="occlusion",
+                value=1.0,
+                rating="Poor",
+                diagnostic="Facial occlusion detected; dependent ratios may be unreliable.",
+            )
+        return MetricResult(
+            name="occlusion",
+            value=0.0,
+            rating="Good",
+            diagnostic="No occlusion detected.",
+        )
+
+    if isinstance(occluded, (list, tuple, set, dict)):
+        count = len(occluded)
+        if count > 0:
+            return MetricResult(
+                name="occlusion",
+                value=float(count),
+                rating="Poor",
+                diagnostic=f"Occlusion detected in {count} region(s)/point(s).",
+                details={"occluded": list(occluded.keys()) if isinstance(occluded, dict) else list(occluded)},
+            )
+        return MetricResult(
+            name="occlusion",
+            value=0.0,
+            rating="Good",
+            diagnostic="No occlusion detected.",
+        )
+
+    return MetricResult(
+        name="occlusion",
+        value=None,
+        rating="Not Checked",
+        diagnostic=f"Not Checked: unrecognised occluded value type ({type(occluded).__name__}).",
+    )
+
+
 def assess_image_quality(
     image_input: Union[bytes, np.ndarray],
     *,
     face_bbox: Optional[BBox] = None,
+    landmark_result: Any = None,
+    eye_indices: Optional[Tuple[int, int]] = None,
     thresholds: QualityThresholds = QualityThresholds(),
 ) -> QualityReport:
-    """Run blur, lighting, and contrast quality checks on an image or face crop."""
+    """Run 3-dim (image-only) or full 6-dim (with `landmark_result`) quality triage."""
     gray_full = _decode_input(image_input)
     roi, used_bbox = _crop_face_roi(gray_full, face_bbox, thresholds.min_crop_size)
 
     blur_res = check_blur(roi, thresholds)
     light_res = check_lighting(roi, thresholds)
     contrast_res = check_contrast(roi, thresholds)
+
+    eye_res: Optional[MetricResult] = None
+    angle_res: Optional[MetricResult] = None
+    occ_res: Optional[MetricResult] = None
+    lm_unreliable: Optional[bool] = None
 
     warnings: list[str] = [
         "Thresholds are temporary defaults until calibrated on consented test photos."
@@ -368,15 +605,31 @@ def assess_image_quality(
             "Full-frame check used (no face_bbox); a sharp background can hide a blurred face."
         )
 
-    for metric in (blur_res, light_res, contrast_res):
-        if metric.rating in ("Fair", "Poor"):
+    all_metrics: list[MetricResult] = [blur_res, light_res, contrast_res]
+
+    if landmark_result is not None:
+        lm_unreliable = bool(_get_field(landmark_result, "unreliable", False))
+        eye_res = check_eye_distance(landmark_result, eye_indices=eye_indices, thresholds=thresholds)
+        angle_res = check_head_angle(landmark_result, thresholds=thresholds)
+        occ_res = check_occlusion(landmark_result)
+        all_metrics.extend([eye_res, angle_res, occ_res])
+
+        if lm_unreliable:
+            warnings.append("landmarks.py flagged this pose as unreliable (head angle only).")
+
+    for metric in all_metrics:
+        if metric.rating in ("Fair", "Poor", "Not Checked"):
             warnings.append(f"{metric.name}: {metric.diagnostic}")
 
     return QualityReport(
         blur=blur_res,
         lighting=light_res,
         contrast=contrast_res,
-        overall_rating=_worst_rating(blur_res.rating, light_res.rating, contrast_res.rating),
+        eye_distance=eye_res,
+        head_angle=angle_res,
+        occlusion=occ_res,
+        landmark_unreliable=lm_unreliable,
+        overall_rating=_worst_rating(*(m.rating for m in all_metrics)),
         roi_used=used_bbox,
         warnings=tuple(warnings),
         is_temporary_thresholds=True,
