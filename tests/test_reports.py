@@ -13,24 +13,25 @@ from reports import (
     ReportError,
     escape_text,
     generate_case_pdf,
+    sanitize_plain_text,
 )
 
 
-def _make_fake_reportlab(captured_texts: list[str]):
-    """Minimal ReportLab stub to verify escaping and flow without requiring reportlab."""
+def _make_fake_reportlab(captured_paragraphs: list[str], captured_plain: list[str], *, fail_image: bool = False):
+    """Minimal ReportLab stub to verify Paragraph escaping, plain Table cells, and error handling."""
     colors = types.SimpleNamespace(HexColor=lambda c: c, grey="grey")
     platypus = types.SimpleNamespace()
 
     class _Paragraph:
         def __init__(self, text, style=None):
-            captured_texts.append(text)
+            captured_paragraphs.append(text)
             self.text = text
 
     class _Table:
         def __init__(self, data, colWidths=None):
             for row in data:
                 for cell in row:
-                    captured_texts.append(str(cell))
+                    captured_plain.append(str(cell))
         def setStyle(self, style):
             pass
 
@@ -44,13 +45,14 @@ def _make_fake_reportlab(captured_texts: list[str]):
 
     class _Image:
         def __init__(self, stream, width=None, height=None, kind=None):
-            pass
+            if fail_image:
+                raise OSError("cannot identify image file")
 
     class _Doc:
         def __init__(self, buf, **kwargs):
             self._buf = buf
-            captured_texts.append(str(kwargs.get("title", "")))
-            captured_texts.append(str(kwargs.get("author", "")))
+            captured_plain.append(str(kwargs.get("title", "")))
+            captured_plain.append(str(kwargs.get("author", "")))
         def build(self, story):
             self._buf.write(b"%PDF-1.4\n%stub\n")
 
@@ -103,8 +105,54 @@ class TestReportsExporter(unittest.TestCase):
                 thumbnail_bytes="http://169.254.169.254/latest/meta-data",  # type: ignore[arg-type]
             )
 
+    def test_plain_table_and_metadata_not_html_escaped(self) -> None:
+        paragraphs: list[str] = []
+        plain: list[str] = []
+        report = CaseReportData(
+            case_uuid="case-uuid-2",
+            case_number="A&B <1>\x00",
+            person_uuid="person-uuid-2",
+            generated_by="Officer O'Brien\x07",
+            notes="A&B <para>notes</para> O'Brien",
+            photos=[
+                PhotoReportEntry(
+                    image_uuid="img-2",
+                    view_label="Frontal",
+                    raw_sha256_hash="a" * 64,
+                    working_sha256_hash="b" * 64,
+                )
+            ],
+        )
+        with patch.dict("sys.modules", _make_fake_reportlab(paragraphs, plain)):
+            generate_case_pdf(report)
+
+        self.assertEqual(sanitize_plain_text("O'Brien\x00"), "O'Brien")
+        plain_joined = "\n".join(plain)
+        self.assertIn("O'Brien", plain_joined)
+        self.assertIn("A&B <1>", plain_joined)
+        self.assertNotIn("&#x27;", plain_joined)
+        self.assertNotIn("&amp;", plain_joined)
+        self.assertNotIn("\x00", plain_joined)
+        self.assertNotIn("\x07", plain_joined)
+
+        para_joined = "\n".join(paragraphs)
+        self.assertIn("&lt;para&gt;notes&lt;/para&gt;", para_joined)
+        self.assertIn("A&amp;B", para_joined)
+
+    def test_broken_thumbnail_raises_report_error(self) -> None:
+        report = CaseReportData(
+            case_uuid="c1",
+            case_number="N1",
+            person_uuid="p1",
+            photos=[PhotoReportEntry(image_uuid="img-bad", thumbnail_bytes=b"not an image")],
+        )
+        with patch.dict("sys.modules", _make_fake_reportlab([], [], fail_image=True)):
+            with self.assertRaises(ReportError):
+                generate_case_pdf(report)
+
     def test_generate_case_pdf_escapes_all_user_fields(self) -> None:
-        captured: list[str] = []
+        paragraphs: list[str] = []
+        plain: list[str] = []
         report = CaseReportData(
             case_uuid="case-uuid-1",
             case_number="CASE/<script>1</script>",
@@ -125,17 +173,21 @@ class TestReportsExporter(unittest.TestCase):
                 )
             ],
         )
-        with patch.dict("sys.modules", _make_fake_reportlab(captured)):
+        with patch.dict("sys.modules", _make_fake_reportlab(paragraphs, plain)):
             pdf_bytes = generate_case_pdf(report)
 
         self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
-        joined = "\n".join(captured)
+        joined = "\n".join(paragraphs)
         self.assertNotIn("<script>", joined)
         self.assertNotIn("<para>", joined)
         self.assertNotIn("<b>Officer</b>", joined)
-        self.assertIn("&lt;script&gt;1&lt;/script&gt;", joined)
         self.assertIn("&lt;para&gt;inject&lt;/para&gt;", joined)
+        self.assertIn("Sharp &lt;bg&gt; warning", joined)
         self.assertIn("Human-in-the-Loop", joined)
+        # case_number and generated_by are plain Table cells / PDF metadata (not Paragraph XML)
+        plain_joined = "\n".join(plain)
+        self.assertIn("CASE/<script>1</script>", plain_joined)
+        self.assertIn("<b>Officer</b>", plain_joined)
 
     def test_missing_reportlab_raises_dependency_error(self) -> None:
         report = CaseReportData(case_uuid="c1", case_number="N1", person_uuid="p1")

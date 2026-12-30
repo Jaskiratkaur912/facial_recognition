@@ -7,6 +7,7 @@ from .pdf_exporter import (
     ReportError,
     escape_text,
     generate_case_pdf,
+    sanitize_plain_text,
 )
 
 __all__ = [
@@ -16,4 +17,5 @@ __all__ = [
     "ReportError",
     "escape_text",
     "generate_case_pdf",
+    "sanitize_plain_text",
 ]
