@@ -180,8 +180,8 @@ function handleLoadDemo() {
       height: profileH,
       thumbnail_data_url: makeSyntheticFaceDataUrl(profileW, profileH, "#1e293b", -10),
       landmarks: [
-        [62, 101],  // visible eye
-        [98, 101],  // occluded/unreliable far eye
+        [66, 101],  // visible eye
+        [102, 101], // occluded/unreliable far eye
         [80, 134],  // nose tip
         [68, 165],  // mouth corner
       ],
@@ -195,7 +195,7 @@ function handleLoadDemo() {
   ]);
 
   msg.textContent =
-    "Showing synthetic demo images (no real photos). Check that green/red dots sit directly on the eye, nose, and mouth guides for both landscape and portrait frames.";
+    "Showing synthetic demo images (no real photos). Check that green/red dots sit directly on the eye and nose guides for both landscape and portrait frames.";
 }
 
 async function handleLoadCase(event) {
