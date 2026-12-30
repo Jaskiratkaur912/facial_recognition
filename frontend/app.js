@@ -26,12 +26,17 @@ function drawLandmarksOverlay(canvas, landmarks, unreliableIndices) {
   if (!showLandmarks || !Array.isArray(landmarks)) return;
 
   const unreliable = new Set(Array.isArray(unreliableIndices) ? unreliableIndices : []);
+  const radius = Math.max(3, Math.round(Math.min(canvas.width, canvas.height) * 0.018));
+
   landmarks.forEach((pt, idx) => {
     if (!Array.isArray(pt) || pt.length < 2) return;
     ctx.beginPath();
-    ctx.arc(pt[0], pt[1], 3, 0, Math.PI * 2);
+    ctx.arc(pt[0], pt[1], radius, 0, Math.PI * 2);
     ctx.fillStyle = unreliable.has(idx) ? "#ef4444" : "#22c55e";
     ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "#ffffff";
+    ctx.stroke();
   });
 }
 
@@ -54,18 +59,37 @@ function renderGallery(photos) {
     const stage = document.createElement("div");
     stage.className = "photo-stage";
 
-    if (typeof photo.thumbnail_data_url === "string" && photo.thumbnail_data_url.startsWith("data:image/")) {
-      const img = document.createElement("img");
-      img.alt = `Case photograph (${photo.view_label || "Unknown"})`;
-      img.src = photo.thumbnail_data_url;
-      stage.appendChild(img);
-    }
+    // .photo-frame hugs the exact rendered <img> bounds so canvas coordinates align 1:1.
+    const frame = document.createElement("div");
+    frame.className = "photo-frame";
 
     const canvas = document.createElement("canvas");
     canvas.width = photo.width || 320;
     canvas.height = photo.height || 240;
-    drawLandmarksOverlay(canvas, photo.landmarks, photo.unreliable_landmarks);
-    stage.appendChild(canvas);
+
+    if (
+      typeof photo.thumbnail_data_url === "string" &&
+      (photo.thumbnail_data_url.startsWith("data:image/") ||
+        photo.thumbnail_data_url.startsWith("blob:"))
+    ) {
+      const img = document.createElement("img");
+      img.alt = `Case photograph (${photo.view_label || "Unknown"})`;
+      img.addEventListener("load", () => {
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+        }
+        drawLandmarksOverlay(canvas, photo.landmarks, photo.unreliable_landmarks);
+      });
+      img.src = photo.thumbnail_data_url;
+      frame.appendChild(img);
+    } else {
+      drawLandmarksOverlay(canvas, photo.landmarks, photo.unreliable_landmarks);
+    }
+
+    canvas.style.visibility = showLandmarks ? "visible" : "hidden";
+    frame.appendChild(canvas);
+    stage.appendChild(frame);
     card.appendChild(stage);
 
     const meta = document.createElement("div");
@@ -77,7 +101,7 @@ function renderGallery(photos) {
 
     const q = photo.quality || {};
     const badges = document.createElement("div");
-    badges.style.marginTop = "0.4rem";
+    badges.className = "badge-row";
     if (q.blur) badges.appendChild(makeBadge("Blur", q.blur.rating || "Poor"));
     if (q.lighting) badges.appendChild(makeBadge("Light", q.lighting.rating || "Poor"));
     if (q.contrast) badges.appendChild(makeBadge("Contrast", q.contrast.rating || "Poor"));
@@ -86,6 +110,144 @@ function renderGallery(photos) {
     card.appendChild(meta);
     gallery.appendChild(card);
   }
+}
+
+function makeSyntheticFaceDataUrl(width, height, bgColor, profileShift) {
+  const off = document.createElement("canvas");
+  off.width = width;
+  off.height = height;
+  const ctx = off.getContext("2d");
+
+  ctx.fillStyle = bgColor;
+  ctx.fillRect(0, 0, width, height);
+
+  const cx = width * 0.5 + profileShift;
+  const cy = height * 0.5;
+  ctx.fillStyle = "#e2c7b0";
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, width * 0.24, height * 0.34, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Simple eye & nose guides so overlay alignment is immediately visible.
+  ctx.fillStyle = "#1e293b";
+  ctx.beginPath();
+  ctx.arc(width * 0.4 + profileShift * 0.6, height * 0.42, 4, 0, Math.PI * 2);
+  ctx.arc(width * 0.6 + profileShift * 0.6, height * 0.42, 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = "#94a3b8";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(cx, height * 0.44);
+  ctx.lineTo(cx, height * 0.56);
+  ctx.stroke();
+
+  return off.toDataURL("image/png");
+}
+
+function handleLoadDemo() {
+  const msg = document.getElementById("gallery-message");
+  const frontalW = 320;
+  const frontalH = 240;
+  const profileW = 180;
+  const profileH = 240;
+
+  renderGallery([
+    {
+      image_uuid: "demo-frontal-0001",
+      view_label: "Frontal",
+      width: frontalW,
+      height: frontalH,
+      thumbnail_data_url: makeSyntheticFaceDataUrl(frontalW, frontalH, "#334155", 0),
+      landmarks: [
+        [128, 101], // left eye
+        [192, 101], // right eye
+        [160, 134], // nose tip
+        [142, 165], // mouth left
+        [178, 165], // mouth right
+      ],
+      unreliable_landmarks: [],
+      quality: {
+        blur: { rating: "Good" },
+        lighting: { rating: "Good" },
+        contrast: { rating: "Good" },
+      },
+    },
+    {
+      image_uuid: "demo-profile-0002",
+      view_label: "Left_Profile",
+      width: profileW,
+      height: profileH,
+      thumbnail_data_url: makeSyntheticFaceDataUrl(profileW, profileH, "#1e293b", -10),
+      landmarks: [
+        [62, 101],  // visible eye
+        [98, 101],  // occluded/unreliable far eye
+        [80, 134],  // nose tip
+        [68, 165],  // mouth corner
+      ],
+      unreliable_landmarks: [1],
+      quality: {
+        blur: { rating: "Fair" },
+        lighting: { rating: "Good" },
+        contrast: { rating: "Poor" },
+      },
+    },
+  ]);
+
+  msg.textContent =
+    "Showing synthetic demo images (no real photos). Check that green/red dots sit directly on the eye, nose, and mouth guides for both landscape and portrait frames.";
+}
+
+async function handleLoadCase(event) {
+  event.preventDefault();
+  const caseId = document.getElementById("case-uuid").value.trim();
+  const personId = document.getElementById("person-uuid").value.trim();
+  const msg = document.getElementById("gallery-message");
+
+  if (!caseId) {
+    msg.textContent = "Enter a Case UUID first (or click Load Synthetic Demo).";
+    return;
+  }
+
+  activeCaseUuid = caseId;
+  const query = personId ? `?person_uuid=${encodeURIComponent(personId)}` : "";
+  msg.textContent = "Fetching case photos from local FastAPI server…";
+
+  try {
+    const resp = await fetch(
+      `${API_BASE}/api/cases/${encodeURIComponent(caseId)}/photos${query}`,
+      { credentials: "same-origin" }
+    );
+    if (!resp.ok) {
+      msg.textContent = `Could not load case photos (HTTP ${resp.status}).`;
+      return;
+    }
+    const data = await resp.json();
+    renderGallery(data.photos || []);
+    document.getElementById("btn-export-pdf").disabled = false;
+    msg.textContent = `Loaded ${(data.photos || []).length} photograph(s) for case ${caseId}.`;
+  } catch (_err) {
+    msg.textContent =
+      "Local FastAPI server not reachable at http://127.0.0.1:8000 (use Load Synthetic Demo or Local Preview for offline testing).";
+  }
+}
+
+function handleLocalPreview(event) {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  renderGallery([
+    {
+      image_uuid: `local-preview (${file.name})`,
+      view_label: "Unknown",
+      thumbnail_data_url: url,
+      landmarks: [],
+      unreliable_landmarks: [],
+      quality: {},
+    },
+  ]);
+  document.getElementById("gallery-message").textContent =
+    "Previewing local file in browser only (not uploaded).";
 }
 
 async function handleLogin(event) {
@@ -111,7 +273,10 @@ async function handleLogin(event) {
     status.textContent = `Signed in: ${data.user_id || userId}`;
     msg.textContent = "Authenticated.";
     document.getElementById("btn-export-pdf").disabled = false;
-    activeCaseUuid = data.default_case_uuid || null;
+    activeCaseUuid = data.default_case_uuid || activeCaseUuid;
+    if (activeCaseUuid) {
+      document.getElementById("case-uuid").value = activeCaseUuid;
+    }
   } catch (_err) {
     msg.textContent = "Local FastAPI server not reachable at http://127.0.0.1:8000.";
   }
@@ -119,7 +284,7 @@ async function handleLogin(event) {
 
 function handleToggleLandmarks(event) {
   showLandmarks = Boolean(event.target.checked);
-  const canvases = document.querySelectorAll(".photo-stage canvas");
+  const canvases = document.querySelectorAll(".photo-frame canvas");
   canvases.forEach((canvas) => {
     canvas.style.visibility = showLandmarks ? "visible" : "hidden";
   });
@@ -127,7 +292,7 @@ function handleToggleLandmarks(event) {
 
 function handleExportPdf() {
   if (!activeCaseUuid) {
-    document.getElementById("login-message").textContent = "Select a case before exporting PDF.";
+    document.getElementById("gallery-message").textContent = "Select a Case UUID before exporting PDF.";
     return;
   }
   window.location.href = `${API_BASE}/api/cases/${encodeURIComponent(activeCaseUuid)}/report.pdf`;
@@ -135,6 +300,9 @@ function handleExportPdf() {
 
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("login-form").addEventListener("submit", handleLogin);
+  document.getElementById("case-form").addEventListener("submit", handleLoadCase);
+  document.getElementById("btn-load-demo").addEventListener("click", handleLoadDemo);
+  document.getElementById("local-file-input").addEventListener("change", handleLocalPreview);
   document.getElementById("toggle-landmarks").addEventListener("change", handleToggleLandmarks);
   document.getElementById("btn-export-pdf").addEventListener("click", handleExportPdf);
 });

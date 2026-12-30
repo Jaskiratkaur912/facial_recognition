@@ -42,23 +42,47 @@
 
     <section id="case-card" class="card">
       <div class="card-header">
-        <h2>Multi-View Photo Gallery</h2>
+        <h2>Case Selection &amp; Multi-View Photo Gallery</h2>
         <div class="controls">
           <label class="inline-check">
             <input id="toggle-landmarks" type="checkbox" checked />
             Show Landmark Overlay
           </label>
+          <button id="btn-load-demo" type="button" class="btn-secondary">Load Synthetic Demo</button>
           <button id="btn-export-pdf" type="button" disabled>Export Escaped PDF</button>
         </div>
       </div>
 
-      <p class="muted">
+      <form id="case-form" class="form-row case-row" autocomplete="off">
+        <label>
+          Case UUID
+          <input id="case-uuid" type="text" maxlength="36" placeholder="e.g. UUIDv4" />
+        </label>
+        <label>
+          Person UUID (optional)
+          <input id="person-uuid" type="text" maxlength="36" placeholder="e.g. UUIDv4" />
+        </label>
+        <button type="submit">Load Case Photos</button>
+        <label class="file-btn">
+          Local Preview
+          <input id="local-file-input" type="file" accept="image/jpeg,image/png" hidden />
+        </label>
+      </form>
+
+      <p id="gallery-message" class="muted" aria-live="polite">
         Incomplete multi-view records are supported (Frontal, Left Profile, Right Profile, Oblique, or Unknown).
         Connects strictly to the local FastAPI server at <code>http://127.0.0.1:8000</code>.
       </p>
 
+      <div id="legend" class="legend" aria-hidden="true">
+        <span class="dot dot-ok"></span> Visible landmark
+        <span class="dot dot-bad"></span> Occluded / Unreliable landmark
+      </div>
+
       <div id="gallery" class="gallery" aria-live="polite">
-        <div class="empty-state">Sign in and select a case to load photographs from the local API.</div>
+        <div class="empty-state">
+          Sign in and enter a Case UUID, preview a local image, or click <strong>Load Synthetic Demo</strong> to test landmark overlay alignment.
+        </div>
       </div>
     </section>
   </main>

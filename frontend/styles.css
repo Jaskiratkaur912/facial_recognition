@@ -5,6 +5,7 @@
   --text: #0f172a;
   --muted: #475569;
   --primary: #1e3a5f;
+  --secondary: #475569;
   --good-bg: #dcfce7;
   --good-fg: #166534;
   --fair-bg: #fef3c7;
@@ -87,7 +88,7 @@ body {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 0.5rem;
-  margin-bottom: 0.5rem;
+  margin-bottom: 0.75rem;
 }
 
 .card-header h2 {
@@ -97,7 +98,8 @@ body {
 .controls {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  flex-wrap: wrap;
+  gap: 0.6rem;
 }
 
 .inline-check {
@@ -114,6 +116,10 @@ body {
   gap: 0.75rem;
 }
 
+.case-row {
+  margin-bottom: 0.5rem;
+}
+
 .form-row label {
   display: flex;
   flex-direction: column;
@@ -128,17 +134,26 @@ input[type="password"] {
   border: 1px solid var(--border);
   border-radius: 6px;
   font-size: 0.9rem;
-  min-width: 180px;
+  min-width: 190px;
 }
 
-button {
+button,
+.file-btn {
   background: var(--primary);
   color: #ffffff;
   border: none;
   border-radius: 6px;
   padding: 0.5rem 0.95rem;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
+  font-weight: 500;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+
+.btn-secondary,
+.file-btn {
+  background: var(--secondary);
 }
 
 button:disabled {
@@ -152,10 +167,34 @@ button:disabled {
   margin: 0.4rem 0 0;
 }
 
+.legend {
+  margin-top: 0.6rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  margin-left: 0.5rem;
+}
+
+.dot:first-child {
+  margin-left: 0;
+}
+
+.dot-ok { background: #22c55e; }
+.dot-bad { background: #ef4444; }
+
 .gallery {
-  margin-top: 1rem;
+  margin-top: 0.9rem;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 1rem;
 }
 
@@ -166,22 +205,31 @@ button:disabled {
   background: #f8fafc;
 }
 
+/* Outer stage centers the image; inner .photo-frame hugs the exact rendered image box
+   so the overlaid landmark <canvas> lines up 1:1 regardless of aspect ratio. */
 .photo-stage {
-  position: relative;
   background: #0f172a;
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 160px;
+  min-height: 180px;
+  padding: 0.5rem;
 }
 
-.photo-stage img {
+.photo-frame {
+  position: relative;
+  display: inline-block;
+  line-height: 0;
+  max-width: 100%;
+}
+
+.photo-frame img {
   display: block;
   max-width: 100%;
   height: auto;
 }
 
-.photo-stage canvas {
+.photo-frame canvas {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -190,8 +238,15 @@ button:disabled {
 }
 
 .photo-meta {
-  padding: 0.6rem 0.75rem;
+  padding: 0.65rem 0.75rem;
   font-size: 0.82rem;
+}
+
+.badge-row {
+  margin-top: 0.4rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
 }
 
 .badge {
@@ -200,7 +255,6 @@ button:disabled {
   border-radius: 999px;
   font-weight: 600;
   font-size: 0.75rem;
-  margin-right: 0.25rem;
 }
 
 .badge-good { background: var(--good-bg); color: var(--good-fg); }
