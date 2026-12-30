@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self' http://127.0.0.1:8000;"
+  />
+  <title>Forensic Case Management — Local Dashboard (127.0.0.1)</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Forensic Case Management Dashboard</h1>
+      <p class="subtitle">Local Loopback Mode (127.0.0.1 only) — Human-in-the-Loop Verification Required</p>
+    </div>
+    <div id="auth-status" class="auth-status">Not signed in</div>
+  </header>
+
+  <main class="container">
+    <section class="banner" role="note">
+      <strong>Operational Notice:</strong> Academic/pilot prototype. Quality scores and similarity leads require mandatory human review. Missing or occluded landmarks are flagged as <em>Unreliable</em> and never imputed.
+    </section>
+
+    <section id="login-card" class="card">
+      <h2>Operator Sign In</h2>
+      <form id="login-form" class="form-row" autocomplete="off">
+        <label>
+          User ID
+          <input id="user-id" type="text" required maxlength="64" placeholder="officer-id" />
+        </label>
+        <label>
+          Password
+          <input id="password" type="password" required maxlength="128" placeholder="••••••••" />
+        </label>
+        <button type="submit">Sign In</button>
+      </form>
+      <p id="login-message" class="muted" aria-live="polite"></p>
+    </section>
+
+    <section id="case-card" class="card">
+      <div class="card-header">
+        <h2>Case Selection &amp; Multi-View Photo Gallery</h2>
+        <div class="controls">
+          <label class="inline-check">
+            <input id="toggle-landmarks" type="checkbox" checked />
+            Show Landmark Overlay
+          </label>
+          <button id="btn-load-demo" type="button" class="btn-secondary">Load Synthetic Demo</button>
+          <button id="btn-export-pdf" type="button" disabled>Export Escaped PDF</button>
+        </div>
+      </div>
+
+      <form id="case-form" class="form-row case-row" autocomplete="off">
+        <label>
+          Case UUID
+          <input id="case-uuid" type="text" maxlength="36" placeholder="e.g. UUIDv4" />
+        </label>
+        <label>
+          Person UUID (optional)
+          <input id="person-uuid" type="text" maxlength="36" placeholder="e.g. UUIDv4" />
+        </label>
+        <button type="submit">Load Case Photos</button>
+        <label class="file-btn">
+          Local Preview
+          <input id="local-file-input" class="sr-only" type="file" accept="image/jpeg,image/png" />
+        </label>
+      </form>
+
+      <p id="gallery-message" class="muted" aria-live="polite">
+        Incomplete multi-view records are supported (Frontal, Left Profile, Right Profile, Oblique, or Unknown).
+        Connects strictly to the local FastAPI server at <code>http://127.0.0.1:8000</code>.
+      </p>
+
+      <div id="legend" class="legend" aria-hidden="true">
+        <span class="dot dot-ok"></span> Visible landmark
+        <span class="dot dot-bad"></span> Occluded / Unreliable landmark
+      </div>
+
+      <div id="gallery" class="gallery" aria-live="polite">
+        <div class="empty-state">
+          Sign in and enter a Case UUID, preview a local image, or click <strong>Load Synthetic Demo</strong> to test landmark overlay alignment.
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
